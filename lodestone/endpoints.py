@@ -28,6 +28,9 @@ SERVICES: Dict[str, Tuple[Tuple[Tuple[str, ...], ...], str, str]] = {
     "worker": ((("cluster", "worker_url"),), "WORKER_URL", "http://127.0.0.1:8002/v1"),
     "embedder": ((("cluster", "embedder_url"),), "EMBEDDER_URL", "http://127.0.0.1:8003/v1"),
     "vision": ((("cluster", "vision_url"),), "VISION_URL", "http://127.0.0.1:8004/v1"),
+    "reranker": ((("cluster", "reranker_url"), ("cluster", "rerank_url")), "RERANKER_URL", "http://127.0.0.1:8005/v1"),
+    "llama_swap": ((("cluster", "llama_swap_url"),), "LLAMA_SWAP_URL", "http://127.0.0.1:8090"),
+    "searxng": ((("web_search", "searxng_url"), ("cluster", "searxng_url")), "SEARXNG_URL", ""),
     "mcp": ((("cluster", "mcp_url"),), "CLUSTER_MCP_URL", "http://127.0.0.1:8765"),
     "qdrant": ((("cluster", "qdrant_url"), ("qdrant", "url")), "QDRANT_URL", "http://127.0.0.1:6333"),
     "valkey": ((("cluster", "valkey_url"), ("cluster", "valkey_host")), "VALKEY_URL", "redis://127.0.0.1:6379"),
@@ -50,9 +53,9 @@ SERVICES: Dict[str, Tuple[Tuple[Tuple[str, ...], ...], str, str]] = {
 # Services a basic install does without. Never warned about for sitting on their localhost default; a service in this
 # set counts as used once config.json has a section of its own for it (voice, couchdb, qdrant, frontier, ...).
 # Not in the set: the two core engines (coordinator, embedder) always, and homeassistant while the Hearth app is loaded.
-OPTIONAL = frozenset({"worker", "vision", "mcp", "qdrant", "valkey", "couchdb", "prometheus", "frontier", "voice",
-                      "voice_legacy", "proxmox", "immich", "freshrss", "kavita", "gemini_web", "stonesage", "blender",
-                      "assembly", "homeassistant"})
+OPTIONAL = frozenset({"worker", "vision", "reranker", "llama_swap", "searxng", "mcp", "qdrant", "valkey", "couchdb",
+                      "prometheus", "frontier", "voice", "voice_legacy", "proxmox", "immich", "freshrss", "kavita",
+                      "gemini_web", "stonesage", "blender", "assembly", "homeassistant"})
 _HOME_APPS = ("hearth", "home")
 _SHARED_SECTIONS = ("cluster", "server", "boost")      # sections that exist in every install, whatever is used
 

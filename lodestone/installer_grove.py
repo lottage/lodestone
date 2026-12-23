@@ -46,6 +46,12 @@ search:
 server:
   limiter: false
   image_proxy: false
+# These two engines reach their sites through Tor, which this container does not have: left on, every start logs their errors.
+engines:
+  - name: ahmia
+    disabled: true
+  - name: torch
+    disabled: true
 """
 
 # Destinations the reader's network (Docker) and the reader's user (bare metal) must never reach. IPv4 only; IPv6 is dropped whole.
@@ -231,9 +237,10 @@ def firewall_script() -> str:
 #   4. new connections from that bridge to THIS HOST are dropped (the containers need nothing here).
 # Everything else (the public internet) is forwarded as Docker does. Nothing else on the machine is touched.
 #
-#   sudo sh %(script)s            apply        sudo sh %(script)s --remove     take the rules out
-# DOCKER-USER rules do not survive a reboot. %(unit)s next to this file re-applies them before Docker starts:
-#   sudo cp %(unit)s /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable %(unit)s
+#   sudo sh %(script)s --persist   apply now AND keep them across reboots (copies itself to /etc/grove, installs %(unit)s, enables it)
+#   sudo sh %(script)s             apply for this boot only        sudo sh %(script)s --remove     take the rules out
+# DOCKER-USER rules do not survive a reboot; that is what --persist is for (the unit re-applies them before Docker starts).
+# Undo --persist:  sudo systemctl disable --now %(unit)s && sudo rm /etc/systemd/system/%(unit)s
 set -eu
 BRIDGE=%(bridge)s
 CHAIN=GROVE-EGRESS
@@ -241,6 +248,21 @@ PRIVATE="%(v4)s"
 
 [ "$(id -u)" = 0 ] || { echo "grove-firewall: run as root (sudo sh $0)" >&2; exit 1; }
 command -v iptables >/dev/null || { echo "grove-firewall: iptables not found" >&2; exit 1; }
+
+if [ "${1:-}" = "--persist" ]; then
+    DEST=/etc/grove/%(script)s
+    command -v systemctl >/dev/null || { echo "grove-firewall: systemctl not found; run without --persist and re-apply it at boot yourself" >&2; exit 1; }
+    mkdir -p /etc/grove
+    [ "$(readlink -f "$0")" = "$DEST" ] || cp "$0" "$DEST"
+    chmod 0755 "$DEST"
+    cat > /etc/systemd/system/%(unit)s <<'UNIT'
+%(unit_text)s
+UNIT
+    systemctl daemon-reload
+    systemctl enable --now %(unit)s
+    echo "grove-firewall: installed as %(unit)s; the rules are in place and come back after a reboot"
+    exit 0
+fi
 
 remove() {
     for ipt in iptables ip6tables; do
@@ -276,7 +298,7 @@ if command -v ip6tables >/dev/null; then
     ip6tables -I INPUT 1 -i "$BRIDGE" -m conntrack --ctstate NEW -j DROP
 fi
 echo "grove-firewall: rules in place for $BRIDGE (check: iptables -S $CHAIN)"
-""" % {"bridge": EGRESS_BRIDGE, "script": FIREWALL_SCRIPT, "unit": FIREWALL_UNIT, "v4": v4}
+""" % {"bridge": EGRESS_BRIDGE, "script": FIREWALL_SCRIPT, "unit": FIREWALL_UNIT, "v4": v4, "unit_text": firewall_unit().rstrip(chr(10))}
 
 
 def firewall_unit(script_path: str = "/etc/grove/" + FIREWALL_SCRIPT) -> str:

@@ -75,16 +75,16 @@ them (with the tools above in place):
 ```
 python3 -m venv ~/stonesage      # once (Windows PowerShell: py -m venv $HOME/stonesage)
 . ~/stonesage/bin/activate       # in every new terminal (Windows: & $HOME/stonesage/Scripts/Activate.ps1)
-pip install "git+https://github.com/lottage/lodestone@v0.1.0-rc.9"
+pip install "git+https://github.com/lottage/lodestone@v0.1.0-rc.10"
 python -m lodestone.installer --docker          # looks at the machine, writes docker-compose.yml and .env here
 # the installer wrote your API keys into .env; start the stack (the installer prints this line with the right folder)
 docker compose up -d --build
 ```
 
-**Images.** While a release has no published images (every pre-release, such as v0.1.0-rc.9) the installer writes `build:`
+**Images.** While a release has no published images (every pre-release, such as v0.1.0-rc.10) the installer writes `build:`
 sections: Compose builds the layers' images itself from GitHub at that tag (no clone needed; the first start takes a few
 minutes longer), then downloads the models. For a release with published images the file names them by version instead
-(`ghcr.io/lottage/<layer>:0.1.0-rc.9`, never `latest`). `--build` / `--no-build` override the choice; the one command,
+(`ghcr.io/lottage/<layer>:0.1.0-rc.10`, never `latest`). `--build` / `--no-build` override the choice; the one command,
 `docker compose up -d --build`, works either way.
 
 First start, read this once: stock Ubuntu needs `docker-buildx` (Docker's own repository has it as `docker-buildx-plugin`)
@@ -95,7 +95,8 @@ as "Exited (0)" once they are done, by design; the other services should show "h
 
 (`--docker` also takes `--profile auto|<rung>` (below), `--gpu auto|vulkan|cuda|cpu`, `--out DIR`, `--vision`,
 `--no-stonesage`, `--build` / `--no-build` and `--with-garden`, which adds [Grove](https://github.com/lottage/grove), an optional add-on
-app, with its own walled networks and a firewall script that is shown and never applied without your yes.) What comes up:
+app, with its own walled networks and a firewall script that is shown and never applied without your yes, and `--with-sentry`
+[Hearth](https://github.com/lottage/hearth)'s optional camera sentry, which needs `--vision` or `--sentry-vision-url`.) What comes up:
 
 - one engine container per role (coordinator, and for the bigger profiles a worker and an embedder), each running
   llama.cpp's own published server image (`ghcr.io/ggml-org/llama.cpp`, pinned to one build; change the tag in `.env`),
@@ -158,7 +159,7 @@ all for Computer's voice use, which needs answers in a few seconds. The installe
 CPU profile.
 
 `docker/` in this repository holds a ready CPU example (`docker/docker-compose.yml`, `docker/.env.example`), and the
-`Dockerfile` at the root builds the gateway image (`docker build -t ghcr.io/lottage/lodestone:0.1.0-rc.9 .`) that the Compose
+`Dockerfile` at the root builds the gateway image (`docker build -t ghcr.io/lottage/lodestone:0.1.0-rc.10 .`) that the Compose
 file uses for the gateway and the downloader.
 
 ## Install on a fresh machine without Docker (bare metal, Ubuntu 24.04)
@@ -202,8 +203,8 @@ on real hardware is still to come.
 ## Install the Python package
 
 ```
-pip install "git+https://github.com/lottage/lodestone@v0.1.0-rc.9"
-pip install --upgrade "git+https://github.com/lottage/lodestone@v0.1.0-rc.9"   # an existing install moves to this release
+pip install "git+https://github.com/lottage/lodestone@v0.1.0-rc.10"
+pip install --upgrade "git+https://github.com/lottage/lodestone@v0.1.0-rc.10"   # an existing install moves to this release
 ```
 
 From a checkout:

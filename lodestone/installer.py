@@ -1156,7 +1156,7 @@ LLAMA_CPP_IMAGE_VARIANT = {"vulkan": "server-vulkan", "cuda": "server-cuda", "cp
 # the git tag of all three repositories, and the compose file names images by it (never `latest`) and builds from it. The
 # source tree carries the number of the next release; a tree built without --tag carries the placeholder, which a release
 # refuses (release_public_repos.py). Image versions drop the leading v: tag v0.1.0-rc.2 = image 0.1.0-rc.2.
-RELEASE_TAG = "v0.1.0-rc.9"
+RELEASE_TAG = "v0.1.0-rc.10"
 UNSET_TAG = "UNSET-TAG"
 GITHUB_ORG = "https://github.com/lottage"
 IMAGE_REGISTRY = "ghcr.io/lottage"
@@ -1281,9 +1281,38 @@ def docker_stack(d: Dict[str, Any], choices: Optional[Dict[str, Any]] = None) ->
                                                    "http://grove-worker:%d" % installer_grove.WORKER_PORT)
         except installer_grove.GroveError as e:
             raise InstallerError(str(e))
+    sentry = sentry_choice(c, roles) if c.get("sentry") else None
     return {"profile": profile, "gpu": kind, "roles": roles, "notes": notes + role_notes, "threads": cpu_threads(d),
             "stonesage": c.get("stonesage", True), "tag": tag, "build": default_build(tag) if build is None else bool(build),
-            "garden": garden, "timezone": c.get("timezone") or "UTC"}
+            "garden": garden, "sentry": sentry, "timezone": "UTC" if c.get("timezone") is None else c["timezone"]}
+
+
+SENTRY_CONFIG_FILE = "sentry.json"
+SENTRY_URL = re.compile(r"^https?://[A-Za-z0-9._\-\[\]]+(:\d{1,5})?(/[A-Za-z0-9._~/\-]*)?$")
+SENTRY_CONFIG_TEXT = json.dumps({
+    "_help": "The wildlife & presence sentry (Hearth). Put your Home Assistant camera entity ids under cameras, for example "
+             "{\"id\": \"camera.front_porch\", \"power\": \"mains\", \"triggers\": [\"binary_sensor.front_porch_motion\"]}. power is "
+             "mains, battery or solar. `python -m hearth.sentry --discover` lists what Home Assistant has; the Hearth README explains "
+             "every setting. The sentry waits here until there is a camera in the list.",
+    "cameras": []}, indent=2) + "\n"
+
+
+def sentry_choice(c: Dict[str, Any], roles: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """--with-sentry: Hearth's wildlife & presence sentry as one more service. It needs a vision model: the stack's own vision engine, or
+    one you already run (--sentry-vision-url)."""
+    if not c.get("stonesage", True):
+        raise InstallerError("--with-sentry adds the sentry to Hearth: drop --no-stonesage")
+    url = (c.get("sentry_vision_url") or "").strip()
+    vision = next((r for r in roles if r["name"] == "vision"), None)
+    if url:
+        if not SENTRY_URL.match(url):
+            raise InstallerError("--sentry-vision-url must be an http(s) address like http://192.0.2.10:8080/v1 (got %r)" % url)
+    elif vision:
+        url = "http://vision:%d/v1" % vision["port"]
+    else:
+        raise InstallerError("--with-sentry needs a vision model to look at camera frames: add --vision (the stack's own vision engine "
+                             "needs a GPU with about 6.5 GB to spare), or point it at one you already run with --sentry-vision-url")
+    return {"vision_url": url, "own_vision": bool(vision) and not c.get("sentry_vision_url")}
 
 
 def _py_http_check(port: int, path: str) -> List[str]:
@@ -1357,7 +1386,7 @@ def compose_services(stack: Dict[str, Any]) -> Dict[str, Any]:
         svc["stonesage"] = {
             "image": "${STONESAGE_IMAGE:-%s}" % layer_image("hearth", tag), **hearth_build, "restart": "unless-stopped",
             "environment": dict(urls, STONESAGE_APPS="hearth", HASS_URL="${HASS_URL:-http://homeassistant.local:8123}",
-                                HASS_TOKEN="${HASS_TOKEN:-}", TZ="${TZ:-UTC}",
+                                HASS_TOKEN="${HASS_TOKEN:-}", TZ="${TZ:-}",
                                 # the cockpit never runs open: compose stops here when .env has no key
                                 STONESAGE_API_KEY="${STONESAGE_API_KEY:?set STONESAGE_API_KEY in .env}",
                                 STONESAGE_ALLOWED_HOSTS="${STONESAGE_ALLOWED_HOSTS:-}", **cpu_brain),
@@ -1368,6 +1397,21 @@ def compose_services(stack: Dict[str, Any]) -> Dict[str, Any]:
                             "timeout": "5s", "retries": 5, "start_period": "60s"},
             "depends_on": dict({n: v for n, v in healthy.items() if n in ("coordinator", "embedder")},
                                **({"stonesage-image": {"condition": "service_completed_successfully"}} if build else {}))}
+        if stack.get("sentry"):
+            sen = stack["sentry"]
+            svc["sentry"] = {
+                # the Hearth image again (one image per layer); with build: the StoneSage service above makes it, so this one only uses it
+                "image": "${STONESAGE_IMAGE:-%s}" % layer_image("hearth", tag), **({"pull_policy": "never"} if build else {}),
+                "restart": "unless-stopped", "command": ["python", "-m", "hearth.sentry"],
+                "environment": dict(
+                    {k: v for k, v in urls.items() if k == "COORDINATOR_URL"}, VISION_URL=sen["vision_url"],
+                    HASS_URL="${HASS_URL:-http://homeassistant.local:8123}",
+                    # the one service that cannot start without the token (the cockpit's setup wizard can ask for it later)
+                    HASS_TOKEN="${HASS_TOKEN:?set HASS_TOKEN in .env: the sentry cannot reach Home Assistant without it}",
+                    TZ="${TZ:-UTC}", SENTRY_CONFIG="/config/%s" % SENTRY_CONFIG_FILE, SENTRY_DATA_DIR="/data/sentry"),
+                "volumes": ["./%s:/config/%s:ro" % (SENTRY_CONFIG_FILE, SENTRY_CONFIG_FILE), "sentry-data:/data"]}
+            if sen["own_vision"]:
+                svc["sentry"]["depends_on"] = {"vision": {"condition": "service_healthy"}}
         if stack.get("garden"):
             installer_grove.add_to_compose(svc, stack, layer_image, build_context, urls)
     return svc
@@ -1377,6 +1421,8 @@ def compose_dict(stack: Dict[str, Any]) -> Dict[str, Any]:
     vols: Dict[str, Any] = {"models": {}}
     if stack["stonesage"]:
         vols.update({"stonesage-config": {}, "stonesage-data": {}})
+        if stack.get("sentry"):
+            vols["sentry-data"] = {}
     out: Dict[str, Any] = {"name": "lodestone", "services": compose_services(stack), "volumes": vols}
     if stack.get("garden"):
         vols["grove-data"] = {}
@@ -1430,6 +1476,9 @@ def render_compose(stack: Dict[str, Any]) -> str:
         "gateway": "the one address to use: an OpenAI-compatible API in front of the engines (http://localhost:8000/v1)",
         "stonesage": "StoneSage with the Hearth app: the cockpit on http://localhost:8888",
     }
+    if stack.get("sentry"):
+        why["sentry"] = ("Hearth's wildlife & presence sentry: watches the Home Assistant cameras listed in sentry.json (next to this file); "
+                         "frames go to the vision model and stay on this machine")
     if stack.get("garden"):
         why.update(installer_grove.SERVICE_WHY)
         why["stonesage"] = "StoneSage with the Hearth app and the Grove add-on: the cockpit on http://localhost:8888"
@@ -1446,7 +1495,7 @@ def render_compose(stack: Dict[str, Any]) -> str:
         "# Start:  docker compose up -d     Models are downloaded on the first start (several GB): docker compose logs -f models",
         "# Secrets: none in this file; the API key and the Home Assistant token go in .env.",
     ] + (["# Grove is on: grove-worker has no route to the internet; grove-fetcher and grove-searxng have one, which grove-firewall.sh "
-          "(next to this file) filters. Read it, then run it as root before `docker compose up`."] if stack.get("garden") else [])
+          "(next to this file) filters. Read it, then run `sudo sh grove-firewall.sh --persist` before `docker compose up`."] if stack.get("garden") else [])
     lines = head + ["name: %s" % _yaml_scalar(comp["name"]), "services:"]
     for name, body in comp["services"].items():
         lines += ["  # " + why[name], "  %s:" % name] + _yaml_lines(body, 2) + [""]
@@ -1496,9 +1545,22 @@ def render_env(stack: Dict[str, Any], keys: Optional[Dict[str, str]] = None) -> 
             "STONESAGE_ALLOWED_HOSTS=",
             "HASS_URL=http://homeassistant.local:8123",
             "HASS_TOKEN=",
-            "# Time zone of the cockpit's clock, greetings and schedules (a name like Europe/Paris; UTC if unsure). The installer",
-            "# took it from this computer; change it here, then `docker compose up -d` again.",
-            "TZ=%s" % (stack.get("timezone") or "UTC"),
+        ]
+        lines += ([
+            "# Time zone of the cockpit's clock, greetings and schedules (a name like Europe/Paris). The installer took it from this",
+            "# computer; change it here, then `docker compose up -d` again.",
+            "TZ=%s" % stack["timezone"],
+        ] if stack.get("timezone") else [
+            "# Time zone: left unset on purpose. This computer reports UTC (or none) and nobody was asked, so the cockpit uses Home",
+            "# Assistant's own time zone once it is connected, and tells UTC until then. To pin it, set a name like Europe/Paris here,",
+            "# then `docker compose up -d` again.",
+            "# TZ=",
+        ])
+    if stack.get("sentry"):
+        lines += [
+            "",
+            "# The sentry (--with-sentry) reads HASS_URL and HASS_TOKEN above (the token is required: it cannot start without it) and the",
+            "# cameras in sentry.json next to docker-compose.yml. Its frames stay on this machine.",
         ]
     if kind == "vulkan":
         lines += [
@@ -1517,6 +1579,8 @@ def docker_files(d: Dict[str, Any], choices: Optional[Dict[str, Any]] = None) ->
     stack = docker_stack(d, choices)
     keys = (choices or {}).get("keys")
     files = {"docker-compose.yml": render_compose(stack), ".env": render_env(stack, keys)}
+    if stack.get("sentry"):
+        files[SENTRY_CONFIG_FILE] = SENTRY_CONFIG_TEXT
     if stack.get("garden"):
         files.update(installer_grove.docker_files(stack, keys))
     return files, stack
@@ -1559,7 +1623,12 @@ def choose_timezone(args: argparse.Namespace, ask_text: Optional[Callable[[str, 
         return given, "--timezone"
     found = host_timezone(env, read, run)
     default = found or "UTC"
-    if (not found or found.upper() in ("UTC", "ETC/UTC", "ETC/UCT", "ZULU")) and ask_text is not None:
+    utc = not found or found.upper() in ("UTC", "ETC/UTC", "ETC/UCT", "ZULU")
+    if utc and ask_text is None:
+        # A script on a server that reports UTC: nobody to ask, and "UTC" written down would beat Home Assistant's own time zone,
+        # which the cockpit uses when none is set. rc.9: a scripted install told the time in UTC.
+        return "", "unset"
+    if utc and ask_text is not None:
         while True:
             answer = ask_text("Time zone for the cockpit's clock and schedules, as Region/City (for example Europe/Paris); "
                               "this computer reports %s" % (found or "none"), default).strip()
@@ -1577,14 +1646,14 @@ def write_docker_files(files: Dict[str, str], out_dir: str, stamp: str, out: Cal
     os.makedirs(out_dir, exist_ok=True)
     for name, text in files.items():
         path = os.path.join(out_dir, name)
-        if name == ".env" and os.path.exists(path):
+        if name in (".env", SENTRY_CONFIG_FILE) and os.path.exists(path):          # yours: never overwritten
             with open(path, encoding="utf-8-sig", newline="") as f:
                 same = f.read() == text
             if same:
                 out("  %s: unchanged" % path)
                 continue
             path += ".new"
-            out("  kept your existing .env; new defaults are in %s" % path)
+            out("  kept your existing %s; new defaults are in %s" % (name, path))
         mode = 0o600 if name == ".env" else (0o755 if name.endswith(".sh") else None)
         out("  %s: %s" % (path, write_file(path, text, mode, stamp)))
 
@@ -1639,22 +1708,23 @@ def firewall_flow(args: argparse.Namespace, d: Dict[str, Any], out_dir: str, out
     yes = True if getattr(args, "apply_firewall", False) else None
     if yes is None and ask is not None:
         out("Read it first: less %s" % quoted)
-        yes = ask("Apply the firewall now? (needs root; it adds iptables rules for that one bridge only)", False)
+        yes = ask("Apply the firewall now and keep it across reboots? (needs root; iptables rules for that one bridge only, "
+                  "plus a systemd unit that re-applies them at boot)", False)
     if not yes:
         out("Not applied.")          # docker_main ends with the commands, in order
         return False
-    out("Applying this script (iptables rules for that one bridge only):")
+    out("Applying this script with --persist (iptables rules for that one bridge only, and a systemd unit that re-applies them at boot):")
     with open(script, encoding="utf-8") as f:
         for line in f.read().splitlines():
             out("  | " + line)
     euid = euid if euid is not None else (os.geteuid() if hasattr(os, "geteuid") else None)
     if euid != 0:
-        out("Not applied: it needs root. Run: sudo sh %s" % quoted)
+        out("Not applied: it needs root. Run: sudo sh %s --persist" % quoted)
         return False
-    code = run(["sh", script])
+    code = run(["sh", script, "--persist"])
     out("Firewall applied." if code == 0 else "The firewall script failed (exit %s): do not start the stack until it is fixed." % code)
     if code == 0:
-        out("It does not survive a reboot: install %s (next to it) to re-apply it before Docker starts." % installer_grove.FIREWALL_UNIT)
+        out("It is installed as %s, so the rules come back after a reboot, before Docker starts." % installer_grove.FIREWALL_UNIT)
     return code == 0
 
 
@@ -1668,7 +1738,7 @@ def docker_main(args: argparse.Namespace, detected: Optional[Dict[str, Any]], ou
     keys = api_keys(args.out, garden)
     files, stack = docker_files(d, dict({"profile": args.profile, "gpu": args.gpu, "vision": args.vision,
                                          "stonesage": not args.no_stonesage, "keys": keys, "build": args.build, "garden": garden,
-                                         "timezone": zone},
+                                         "timezone": zone, "sentry": args.with_sentry, "sentry_vision_url": args.sentry_vision_url},
                                         **garden_choices(args)))
     for line in describe(d, native=False):
         out(line)
@@ -1689,10 +1759,19 @@ def docker_main(args: argparse.Namespace, detected: Optional[Dict[str, Any]], ou
         "The cockpit's login asks for STONESAGE_API_KEY; the gateway wants LODESTONE_API_KEY as a bearer."
         if stack["stonesage"] else "The gateway wants LODESTONE_API_KEY as a bearer.")))
     if stack["stonesage"]:
-        out("Time zone: TZ=%s (%s). Change it in .env if that is wrong, then `docker compose up -d` again." % (
-            zone, {"kept": "kept", "asked": "your answer", "default": "none found, so UTC",
-                   "this computer": "from this computer"}.get(zone_from, zone_from)))
+        if zone:
+            out("Time zone: TZ=%s (%s). Change it in .env if that is wrong, then `docker compose up -d` again." % (
+                zone, {"kept": "kept", "asked": "your answer", "this computer": "from this computer"}.get(zone_from, zone_from)))
+        else:
+            out("Time zone: left unset in .env (this computer reports UTC and no one was asked). The cockpit then uses Home Assistant's "
+                "own time zone once it is connected, and UTC until then; set TZ in .env (a name like Europe/Paris) to pin it.")
         out("HASS_TOKEN in .env may stay empty: the setup wizard in the cockpit asks for the Home Assistant URL and token.")
+    if stack.get("sentry"):
+        out("Sentry: add your cameras to %s (Home Assistant camera entity ids and their power: mains, battery or solar; see the Hearth "
+            "README) and put a long-lived Home Assistant token in HASS_TOKEN in .env: the sentry will not start without it. It uses %s "
+            "for vision, and waits until there is a camera in the list." % (
+                os.path.join(args.out, SENTRY_CONFIG_FILE),
+                "the stack's vision engine" if stack["sentry"]["own_vision"] else stack["sentry"]["vision_url"]))
     if stack["garden"]:
         g = stack["garden"]
         out("Grove: the first resident (%s) is created, unnamed, by the worker on its first start; the scheduler is OFF, so nothing runs "
@@ -1705,9 +1784,10 @@ def docker_main(args: argparse.Namespace, detected: Optional[Dict[str, Any]], ou
         script = shlex.quote(os.path.abspath(os.path.join(args.out, installer_grove.FIREWALL_SCRIPT)))
         out("Next, in this order:")
         out("  1. read Grove's firewall:   less %s" % script)
-        out("  2. apply it as root:        sudo sh %s" % script)
+        out("  2. apply it as root, and keep it across reboots:   sudo sh %s --persist" % script)
         out("  3. then start the stack:    %s" % up)
-        out("Do not start the stack before step 2: until then the reader's network is open to your LAN.")
+        out("Do not start the stack before step 2: until then the reader's network is open to your LAN. (--persist copies the script to "
+            "/etc/grove, installs and enables %s: one command, and the rules survive a reboot.)" % installer_grove.FIREWALL_UNIT)
     else:
         out("Next: run `%s`" % up)
     return 0
@@ -1779,6 +1859,11 @@ def main(argv: Optional[List[str]] = None, *, detected: Optional[Dict[str, Any]]
     ap.add_argument("--garden-model", default=None, metavar="NAME", help="with Grove: a name for that model, shown on the board")
     ap.add_argument("--garden-stonesage-url", default=None, metavar="URL",
                     help="bare metal with Grove: where StoneSage listens, as an IP address URL (default http://127.0.0.1:8888)")
+    ap.add_argument("--with-sentry", action="store_true",
+                    help="with --docker: add Hearth's wildlife & presence sentry (watches Home Assistant cameras with a vision model); "
+                         "needs --vision or --sentry-vision-url. Bare metal: python -m hearth.sentry --print-unit")
+    ap.add_argument("--sentry-vision-url", default=None, metavar="URL",
+                    help="with --with-sentry: an OpenAI-compatible vision endpoint you already run, instead of the stack's own (--vision)")
     ap.add_argument("--apply-firewall", action="store_true",
                     help="with Grove: apply the firewall it prepared (Docker: grove-firewall.sh; bare metal: load grove-nft.conf); "
                          "needs root. Without this (or a yes at the prompt) the firewall is written and shown, never applied")
@@ -1794,6 +1879,10 @@ def main(argv: Optional[List[str]] = None, *, detected: Optional[Dict[str, Any]]
         return 0
     if args.docker and args.apply:
         print("installer: --docker writes files for `docker compose up`; --apply is the bare-metal install", file=sys.stderr)
+        return 2
+    if args.with_sentry and not args.docker:
+        print("installer: --with-sentry is for --docker. On bare metal, install Hearth and run `python -m hearth.sentry --print-unit` "
+              "(also --print-config and --print-env): the Hearth README has the steps", file=sys.stderr)
         return 2
     if args.docker:
         try:

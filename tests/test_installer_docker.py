@@ -722,7 +722,7 @@ class TimezoneTests(unittest.TestCase):
         self.assertNotIn("TZ=UTC", env)
         self.assertTrue(any("TZ=Europe/Paris" in l and "from this computer" in l for l in lines), lines)
         comp = load_yaml(slurp(os.path.join(self.tmp, "docker-compose.yml")))
-        self.assertEqual(comp["services"]["stonesage"]["environment"]["TZ"], "${TZ:-UTC}")      # filled from .env
+        self.assertEqual(comp["services"]["stonesage"]["environment"]["TZ"], "${TZ:-}")      # filled from .env; empty = Home Assistant's zone
 
     def test_a_utc_host_asks_at_a_terminal_and_enter_keeps_it(self):
         asked = []
@@ -735,10 +735,11 @@ class TimezoneTests(unittest.TestCase):
         env, _ = self.go(host=self.host(), ask_text=lambda q, d: next(answers))
         self.assertIn("\nTZ=America/Denver\n", env)
 
-    def test_a_script_is_never_asked_and_unknown_means_utc(self):
+    def test_a_script_is_never_asked_and_unknown_leaves_the_zone_unset(self):
         env, lines = self.go()
-        self.assertIn("\nTZ=UTC\n", env)
-        self.assertTrue(any("none found, so UTC" in l for l in lines), lines)
+        self.assertNotIn("\nTZ=", env)                                 # rc.10: "UTC" written down would beat Home Assistant's zone
+        self.assertIn("# TZ=", env)
+        self.assertTrue(any("left unset" in l for l in lines), lines)
 
     def test_a_non_utc_host_is_not_asked(self):
         def never(q, d):

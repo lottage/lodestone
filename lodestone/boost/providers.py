@@ -78,12 +78,27 @@ DEFAULT_PROVIDERS: Dict[str, Dict[str, Any]] = {
     "openrouter": {
         "label": "OpenRouter (:free models)", "base_url": "https://openrouter.ai/api/v1", "tier": "training",
         "key_env": "OPENROUTER_API_KEY", "limits": {"rpm": 20, "rpd": 50},
-        "models": [], "free_filter": ":free",
+        "models": ["openrouter/free"], "free_filter": ":free|openrouter/free",
         "extra_headers": {"HTTP-Referer": "http://localhost", "X-Title": "StoneSage"},   # never a LAN address: it leaves the house
+    },
+    "sambanova": {
+        "label": "SambaNova Cloud (free developer tier)", "base_url": "https://api.sambanova.ai/v1", "tier": "no_training",
+        "key_env": "SAMBANOVA_API_KEY", "limits": {"rpm": 20, "rpd": 1000, "tpd": 200000},
+        "models": ["Meta-Llama-3.3-70B-Instruct", "DeepSeek-V3.1"], "list_models": False,
+    },
+    "nvidia": {
+        "label": "NVIDIA NIM (free developer prototyping)", "base_url": "https://integrate.api.nvidia.com/v1", "tier": "no_training",
+        "key_env": "NVIDIA_API_KEY", "limits": {"rpm": 40, "rpd": 1000},
+        "models": ["meta/llama-3.3-70b-instruct"], "list_models": False,
+    },
+    "pollinations_free": {
+        "label": "Pollinations Free Gateway (keyless OpenAI model, 1 req/45s)", "base_url": "https://text.pollinations.ai/openai",
+        "tier": "training", "key_env": None, "limits": {"rpm": 1, "rpd": 1200},
+        "tools_ok": False, "models": ["openai"], "list_models": False, "enabled": False,
     },
 }
 
-DEFAULT_PRIORITY = ["groq", "cloudflare", "gemini", "zen", "openrouter"]
+DEFAULT_PRIORITY = ["groq", "sambanova", "nvidia", "cloudflare", "gemini", "zen", "openrouter", "pollinations_free"]
 
 
 def _key_for(pid: str, spec: Dict[str, Any], env: Dict[str, str]) -> str:
